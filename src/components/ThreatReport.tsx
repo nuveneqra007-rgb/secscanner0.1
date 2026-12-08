@@ -1,871 +1,669 @@
 "use client";
-import { useState } from "react";
-import { ScanResult, Severity } from "@/lib/types";
-import { formatDate, severityLabel } from "@/lib/utils";
-import { RiskGauge, RiskBar } from "./RiskGauge";
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
+import { useState } from "react";
+import { ScanResult, Severity, SourceStatus } from "@/lib/types";
+import { formatDate, severityLabel } from "@/lib/utils";
+import { RiskGauge } from "./RiskGauge";
 
 const SEVERITY_ORDER: Severity[] = ["critical", "high", "medium", "low", "info"];
 
-const severityStyle: Record<Severity, { badge: string; icon: string; row: string; dot: string }> = {
-  critical: {
-    badge: "bg-[#FF3333] text-white border-[#FF3333]",
-    icon:  "bg-[#FF3333] border-[#FF3333] text-white",
-    row:   "border-l-[#FF3333]",
-    dot:   "bg-[#FF3333]",
-  },
-  high: {
-    badge: "bg-[#FF3333]/80 text-white border-[#FF3333]",
-    icon:  "bg-[#FF3333]/90 border-[#FF3333] text-white",
-    row:   "border-l-[#FF3333]",
-    dot:   "bg-[#FF3333]",
-  },
-  medium: {
-    badge: "bg-[#A3A3A3] text-black border-[#A3A3A3]",
-    icon:  "bg-[#A3A3A3] border-[#A3A3A3] text-black",
-    row:   "border-l-[#A3A3A3]",
-    dot:   "bg-[#A3A3A3]",
-  },
-  low: {
-    badge: "bg-[#666666] text-white border-[#666666]",
-    icon:  "bg-[#666666] border-[#666666] text-white",
-    row:   "border-l-[#666666]",
-    dot:   "bg-[#666666]",
-  },
-  info: {
-    badge: "bg-[#222222] text-[#888888] border-[#333333]",
-    icon:  "bg-[#1A1A1A] border-[#333333] text-[#888888]",
-    row:   "border-l-[#333333]",
-    dot:   "bg-[#444444]",
-  },
+const SEV_PILL: Record<Severity, string> = {
+  critical: "text-[#FF3333] bg-[#FF3333]/12 border-[#FF3333]/35",
+  high: "text-[#FF7A2F] bg-[#FF7A2F]/12 border-[#FF7A2F]/32",
+  medium: "text-[#E5B842] bg-[#E5B842]/11 border-[#E5B842]/30",
+  low: "text-[#78A9FF] bg-[#78A9FF]/11 border-[#78A9FF]/28",
+  info: "text-[#A3A3A3] bg-white/5 border-white/15",
 };
 
-const SEVERITY_ICONS: Record<Severity, string> = {
-  critical: "!",
-  high:     "▲",
-  medium:   "◐",
-  low:      "●",
-  info:     "i",
+const SEV_BORDER: Record<Severity, string> = {
+  critical: "border-l-[#FF3333]",
+  high: "border-l-[#FF7A2F]",
+  medium: "border-l-[#E5B842]",
+  low: "border-l-[#78A9FF]",
+  info: "border-l-[#444444]",
 };
 
-type EvidenceTab = "whois" | "dns" | "ssl" | "headers" | "redirects" | "geo" | "reputation" | "ports" | "file" | "iocs";
+function classifyThreat(result: ScanResult): string {
+  if (result.verdict === "clean") return "SIN AMENAZAS DETECTADAS";
 
-// ── Badges de verificación y procedencia de datos ─────────────────────────────
+  const blob = [
+    result.summary,
+    ...result.findings.map((f) => `${f.title} ${f.description} ${f.mitre ?? ""}`),
+  ]
+    .join(" ")
+    .toLowerCase();
 
-function SimulatedBadge() {
-  return (
-    <span
-      title="Estos datos son generados heurísticamente con fines de demostración. No representan información real del indicador."
-      className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#1A1A1A] border border-[#333333] text-[#A3A3A3] cursor-help"
-    >
-      <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-        <path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
-        <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
-      </svg>
-      Simulado
-    </span>
-  );
-}
-
-function VerificationBadge({ result }: { result: ScanResult }) {
-  const isLive = result.isLive || result.dataSource === "live";
-
-  if (!isLive) {
-    return <SimulatedBadge />;
+  if (result.type === "apk") {
+    if (blob.includes("sms") || blob.includes("accessibility") || blob.includes("troyano")) {
+      return "MALWARE · TROYANO APK";
+    }
+    return result.verdict === "malicious" ? "MALWARE · APK" : "APK SOSPECHOSO";
   }
 
-  return (
-    <span
-      title="Análisis ejecutado en vivo con verificación criptográfica, consultas DNS/TLS y feeds de ciberinteligencia en tiempo real."
-      className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/50 text-emerald-400 cursor-help shadow-sm shadow-emerald-950/50"
-    >
-      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-      ✓ Verificado en Vivo
-    </span>
-  );
-}
-
-function SourceTabBadge({ result, tab }: { result: ScanResult; tab: EvidenceTab }) {
-  if (!result.isLive && result.dataSource !== "live") {
-    return <SimulatedBadge />;
+  if (result.type === "file" || result.type === "hash") {
+    if (blob.includes("ransomware")) return "MALWARE · RANSOMWARE";
+    if (blob.includes("eicar")) return "FIRMA DE PRUEBA EICAR";
+    return result.verdict === "malicious" ? "MALWARE DETECTADO" : "ARCHIVO SOSPECHOSO";
   }
 
-  const sources = result.sources || {};
-  let isLive = true;
-
-  if (tab === "whois") isLive = sources.rdap === "live";
-  else if (tab === "dns") isLive = sources.dns === "live";
-  else if (tab === "ssl") isLive = sources.tls === "live";
-  else if (tab === "headers" || tab === "redirects") isLive = sources.headers === "live";
-  else if (tab === "geo") isLive = sources.geo === "live";
-  else if (tab === "reputation") isLive = sources.virustotal === "live" || sources.abuseipdb === "live" || sources.threatintel === "live";
-  else if (tab === "ports") isLive = sources.shodan === "live";
-  else if (tab === "file") isLive = sources.static === "live";
-  else if (tab === "iocs") isLive = true;
-
-  if (isLive) {
-    return (
-      <span
-        title="Datos consultados y validados en tiempo real desde APIs y servicios autoritativos."
-        className="inline-flex items-center gap-1.5 text-[10px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-emerald-950/70 border border-emerald-500/40 text-emerald-400 cursor-help shadow-sm"
-      >
-        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-        ✓ En Vivo
-      </span>
-    );
+  if (result.type === "ip") {
+    if (blob.includes("tor")) return "NODO TOR · ESCANEO / ABUSO";
+    if (blob.includes("botnet") || blob.includes("c2")) return "INFRAESTRUCTURA C2 / BOTNET";
+    return result.verdict === "malicious" ? "IP MALICIOSA" : "IP SOSPECHOSA";
   }
 
-  return (
-    <span
-      title="Servicio no disponible o sin registros para este indicador."
-      className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#1A1A1A] border border-[#333333] text-[#737373] cursor-help"
-    >
-      ⚠ No disponible
-    </span>
-  );
+  // URL / Domain
+  if (
+    blob.includes("phishing") ||
+    blob.includes("typosquatting") ||
+    blob.includes("suplantación") ||
+    blob.includes("credenciales") ||
+    blob.includes("homográfico") ||
+    blob.includes("punycode")
+  ) {
+    return "PHISHING";
+  }
+  if (blob.includes("malware") || blob.includes("payload") || blob.includes("descarga")) {
+    return "DISTRIBUCIÓN DE MALWARE";
+  }
+
+  return result.verdict === "malicious" ? "AMENAZA ACTIVA" : "ACTIVIDAD SOSPECHOSA";
 }
 
-function SeverityBadge({ s }: { s: Severity }) {
-  return (
-    <span className={`text-[10px] font-bold tracking-widest px-2.5 py-0.5 rounded-full border ${severityStyle[s].badge}`}>
-      {severityLabel(s)}
-    </span>
-  );
+function getSourceTag(sources: Record<string, SourceStatus> | undefined, keys: string[], isLiveResult: boolean): string {
+  if (!isLiveResult) return " [Simulado]";
+  if (!sources) return "";
+  const matched = keys.some((k) => sources[k] === "live");
+  return matched ? "" : " [Simulado]";
 }
 
-function KV({ label, value, accent }: { label: string; value?: string | null; accent?: string }) {
-  if (!value) return null;
-  return (
-    <div className="flex justify-between gap-3 text-xs font-mono py-1.5 border-b border-[#222222] last:border-0">
-      <span className="text-[#666666] shrink-0">{label}</span>
-      <span className={`text-right break-all ${accent ?? "text-[#D4D4D4]"}`}>{value}</span>
-    </div>
-  );
-}
-
-function Panel({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="rounded-xl bg-[#0A0A0A] border border-[#333333] p-4 space-y-0">
-      {children}
-    </div>
-  );
-}
-
-// ── FindingsAccordion ─────────────────────────────────────────────────────────
-
-function FindingsAccordion({ result }: { result: ScanResult }) {
-  const [openSections, setOpenSections] = useState<Set<Severity>>(
-    new Set(["critical", "high"] as Severity[])
-  );
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
-
-  const toggle = (sev: Severity) => {
-    setOpenSections((prev) => {
-      const next = new Set(prev);
-      if (next.has(sev)) { next.delete(sev); } else { next.add(sev); }
-      return next;
-    });
-  };
-
-  const toggleFinding = (id: string) => {
-    setExpandedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) { next.delete(id); } else { next.add(id); }
-      return next;
-    });
-  };
-
-  const grouped = SEVERITY_ORDER.reduce<Record<Severity, typeof result.findings[0][]>>(
-    (acc, sev) => {
-      acc[sev] = result.findings.filter((f) => f.severity === sev);
-      return acc;
-    },
-    { critical: [], high: [], medium: [], low: [], info: [] }
-  );
-
-  return (
-    <div className="space-y-2">
-      {SEVERITY_ORDER.map((sev) => {
-        const items = grouped[sev];
-        if (items.length === 0) return null;
-        const isOpen = openSections.has(sev);
-        const st = severityStyle[sev];
-
-        return (
-          <div key={sev} className="rounded-xl border border-[#333333] overflow-hidden">
-            {/* Cabecera de sección */}
-            <button
-              onClick={() => toggle(sev)}
-              className="w-full flex items-center justify-between px-5 py-3.5 bg-[#121212] hover:bg-[#1A1A1A] transition"
-            >
-              <div className="flex items-center gap-3">
-                <span className={`w-2 h-2 rounded-full ${st.dot}`} />
-                <span className="text-sm font-bold text-white uppercase">{severityLabel(sev)}</span>
-                <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${st.badge}`}>
-                  {items.length}
-                </span>
-              </div>
-              <svg
-                width="16" height="16" viewBox="0 0 24 24" fill="none"
-                stroke="#666666" strokeWidth="2"
-                className={`transition-transform ${isOpen ? "rotate-180" : ""}`}
-              >
-                <path d="M6 9l6 6 6-6" />
-              </svg>
-            </button>
-
-            {/* Findings dentro */}
-            {isOpen && (
-              <div className="divide-y divide-[#222222]">
-                {items.map((f) => {
-                  const isExpanded = expandedIds.has(f.id);
-                  return (
-                    <div key={f.id} className={`border-l-2 ${st.row} bg-[#0A0A0A]`}>
-                      {/* Fila del finding */}
-                      <button
-                        onClick={() => toggleFinding(f.id)}
-                        className="w-full text-left flex items-start gap-4 px-5 py-4 hover:bg-[#121212] transition"
-                      >
-                        <div className={`mt-0.5 w-7 h-7 rounded-lg flex items-center justify-center border text-[11px] font-black shrink-0 ${st.icon}`}>
-                          {SEVERITY_ICONS[f.severity]}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2 mb-1">
-                            <SeverityBadge s={f.severity} />
-                            <span className="text-sm font-semibold text-white">{f.title}</span>
-                            {f.mitre && (
-                              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/10 text-[#E0E0E0] border border-white/20">
-                                {f.mitre}
-                              </span>
-                            )}
-                            {f.cwe && (
-                              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#1A1A1A] text-[#888888] border border-[#333333]">
-                                {f.cwe}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-sm text-[#A3A3A3] leading-relaxed line-clamp-2">{f.description}</p>
-                        </div>
-                        <svg
-                          width="14" height="14" viewBox="0 0 24 24" fill="none"
-                          stroke="#666666" strokeWidth="2"
-                          className={`mt-1 shrink-0 transition-transform ${isExpanded ? "rotate-180" : ""}`}
-                        >
-                          <path d="M6 9l6 6 6-6" />
-                        </svg>
-                      </button>
-
-                      {/* Evidencia expandida */}
-                      {isExpanded && f.evidence && (
-                        <div className="px-5 pb-4">
-                          <div className="rounded-xl bg-[#121212] border border-[#333333] p-4">
-                            <div className="text-[10px] tracking-widest font-bold text-[#666666] mb-2 uppercase">EVIDENCIA TÉCNICA</div>
-                            <p className="text-xs font-mono text-[#E0E0E0] break-all leading-relaxed">{f.evidence}</p>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-// ── EvidenceTabs ──────────────────────────────────────────────────────────────
-
-function EvidenceTabs({ result }: { result: ScanResult }) {
+function buildTelemetryRows(result: ScanResult): [string, string][] {
+  const rows: [string, string][] = [];
   const ev = result.evidence;
+  const isLive = Boolean(result.isLive || result.dataSource === "live");
+  const src = result.sources;
 
-  // Construir tabs disponibles
-  const availableTabs: { id: EvidenceTab; label: string }[] = [];
-  if (ev.whois || ev.dns)        availableTabs.push({ id: "whois",     label: "WHOIS & DNS" });
-  if (ev.ssl)                    availableTabs.push({ id: "ssl",       label: "TLS / SSL" });
-  if (ev.httpHeaders)            availableTabs.push({ id: "headers",   label: "Cabeceras" });
-  if ((ev.redirectChain?.length ?? 0) > 1)
-                                 availableTabs.push({ id: "redirects", label: "Redirecciones" });
-  if (ev.geolocation)            availableTabs.push({ id: "geo",       label: "Geolocalización" });
-  if (ev.reputation)             availableTabs.push({ id: "reputation",label: "Reputación" });
-  if ((ev.ports?.length ?? 0) > 0)
-                                 availableTabs.push({ id: "ports",     label: "Puertos" });
-  if (ev.fileInfo)               availableTabs.push({ id: "file",      label: "Archivo" });
-  if ((ev.iocs?.length ?? 0) > 0)
-                                 availableTabs.push({ id: "iocs",      label: "IoCs" });
+  rows.push(["Clasificación", classifyThreat(result)]);
 
-  const [active, setActive] = useState<EvidenceTab>(availableTabs[0]?.id ?? "whois");
+  if (ev.whois) {
+    const tag = getSourceTag(src, ["rdap", "whois"], isLive);
+    if (ev.whois.ageDays !== undefined) {
+      rows.push(["Edad WHOIS", `${ev.whois.ageDays} días${ev.whois.created ? ` (${ev.whois.created})` : ""}${tag}`]);
+    } else if (ev.whois.registrar) {
+      rows.push(["Registrador", `${ev.whois.registrar}${tag}`]);
+    }
+  }
 
-  if (availableTabs.length === 0) return null;
+  if (ev.dns?.a && ev.dns.a.length > 0) {
+    const tag = getSourceTag(src, ["dns"], isLive);
+    rows.push(["DNS A", `${ev.dns.a.slice(0, 2).join(", ")}${tag}`]);
+  }
 
-  return (
-    <div className="rounded-2xl border border-[#333333] bg-[#121212]/80 overflow-hidden shadow-xl">
-      {/* Tab bar */}
-      <div className="flex items-center border-b border-[#333333] overflow-x-auto bg-[#0E0E0E]">
-        <div className="flex">
-          {availableTabs.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setActive(t.id)}
-              className={`px-4 py-3 text-[11px] font-bold tracking-wider whitespace-nowrap transition-colors ${
-                active === t.id
-                  ? "text-white border-b-2 border-white -mb-px bg-[#1A1A1A]"
-                  : "text-[#666666] hover:text-[#A3A3A3]"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-        <div className="ml-auto px-4 shrink-0">
-          <SourceTabBadge result={result} tab={active} />
-        </div>
-      </div>
+  if (ev.ssl) {
+    const tag = getSourceTag(src, ["tls", "ssl"], isLive);
+    const status = ev.ssl.expired
+      ? "Expirado"
+      : ev.ssl.daysUntilExpiry !== undefined
+      ? `Válido · ${ev.ssl.daysUntilExpiry}d`
+      : "Válido";
+    rows.push(["TLS / SSL", `${ev.ssl.issuer ?? "Certificado"} · ${status}${tag}`]);
+  }
 
-      {/* Contenido del tab activo */}
-      <div className="p-5">
+  if (ev.redirectChain && ev.redirectChain.length > 0) {
+    rows.push(["Redirecciones", `${ev.redirectChain.length} salto${ev.redirectChain.length > 1 ? "s" : ""}`]);
+  }
 
-        {/* WHOIS & DNS */}
-        {active === "whois" && (
-          <div className="grid sm:grid-cols-2 gap-4">
-            {ev.whois && (
-              <div>
-                <div className="text-xs font-semibold text-[#A3A3A3] mb-2 uppercase tracking-wider">WHOIS</div>
-                <Panel>
-                  <KV label="Registrar"  value={ev.whois.registrar} />
-                  <KV label="Creado"     value={ev.whois.created ? `${ev.whois.created.slice(0,10)} (${ev.whois.ageDays}d)` : null} />
-                  <KV label="Expira"     value={ev.whois.expires?.slice(0,10)} />
-                  <KV label="NS"         value={ev.dns?.ns?.join(", ")} />
-                </Panel>
-              </div>
-            )}
-            {ev.dns && (
-              <div>
-                <div className="text-xs font-semibold text-[#A3A3A3] mb-2 uppercase tracking-wider">DNS</div>
-                <Panel>
-                  <KV label="A"   value={ev.dns.a?.join(", ")} accent="text-white font-bold" />
-                  <KV label="MX"  value={ev.dns.mx?.join(", ")} />
-                  <KV label="TXT" value={ev.dns.txt?.join(" | ")} />
-                  <KV label="PTR" value={ev.reverseDns} />
-                </Panel>
-              </div>
-            )}
-          </div>
-        )}
+  if (ev.geolocation) {
+    const tag = getSourceTag(src, ["geo", "ipinfo"], isLive);
+    rows.push([
+      "ASN / Ubicación",
+      `${ev.geolocation.asn} · ${ev.geolocation.country}${ev.geolocation.city ? ` (${ev.geolocation.city})` : ""}${tag}`,
+    ]);
+  }
 
-        {/* TLS / SSL */}
-        {active === "ssl" && ev.ssl && (
-          <Panel>
-            <KV label="Emisor"      value={ev.ssl.issuer} />
-            <KV label="Sujeto"      value={ev.ssl.subject} />
-            <KV label="Válido hasta"
-               value={ev.ssl.validTo ? `${ev.ssl.validTo.slice(0,10)} (${ev.ssl.daysUntilExpiry}d)` : null}
-               accent={ev.ssl.expired ? "text-[#FF3333] font-bold" : "text-[#E0E0E0]"} />
-            <KV label="SANs"        value={ev.ssl.sans?.join(", ")} />
-            {ev.ssl.expired && (
-              <div className="mt-3 rounded-lg bg-[#FF3333]/10 border border-[#FF3333]/30 px-3 py-2 text-xs text-[#FF3333] font-mono">
-                ⚠ Certificado expirado
-              </div>
-            )}
-          </Panel>
-        )}
+  if (ev.reverseDns) {
+    rows.push(["Reverse DNS", ev.reverseDns]);
+  }
 
-        {/* Cabeceras HTTP */}
-        {active === "headers" && ev.httpHeaders && (
-          <div className="rounded-xl bg-[#0A0A0A] border border-[#333333] p-4 max-h-64 overflow-auto">
-            <div className="space-y-1.5 text-[11px] font-mono">
-              {Object.entries(ev.httpHeaders)
-                .filter(([, v]) => v)
-                .map(([k, v]) => (
-                  <div key={k} className="flex gap-2">
-                    <span className="text-[#666666] shrink-0">{k}:</span>
-                    <span className="text-[#D4D4D4] break-all">{v}</span>
-                  </div>
-                ))}
-            </div>
-          </div>
-        )}
+  if (ev.reputation) {
+    const tag = getSourceTag(src, ["abuseipdb", "virustotal", "threatintel"], isLive);
+    const listedCount = ev.reputation.blacklists.filter((b) => b.listed).length;
+    rows.push([
+      "Reputación / Listas",
+      `Abuse ${ev.reputation.abuseScore}/100 · ${listedCount}/${ev.reputation.blacklists.length} listas${tag}`,
+    ]);
+  }
 
-        {/* Redirecciones */}
-        {active === "redirects" && ev.redirectChain && (
-          <div className="space-y-2">
-            {ev.redirectChain.map((r, i) => (
-              <div key={i} className="flex gap-3 items-start rounded-xl bg-[#0A0A0A] border border-[#333333] px-4 py-3">
-                <span className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full border h-fit ${
-                  r.status === 200
-                    ? "bg-[#E0E0E0]/15 text-[#E0E0E0] border-[#E0E0E0]/30"
-                    : "bg-[#A3A3A3]/15 text-[#A3A3A3] border-[#A3A3A3]/30"
-                }`}>
-                  {r.status}
-                </span>
-                <span className="text-xs font-mono text-[#D4D4D4] break-all">{r.url}</span>
-              </div>
-            ))}
-          </div>
-        )}
+  if (ev.ports && ev.ports.length > 0) {
+    const open = ev.ports.filter((p) => p.state === "open").map((p) => p.port);
+    if (open.length > 0) {
+      const tag = getSourceTag(src, ["shodan", "ports"], isLive);
+      rows.push(["Puertos abiertos", `${open.slice(0, 6).join(", ")}${tag}`]);
+    }
+  }
 
-        {/* Geolocalización */}
-        {active === "geo" && ev.geolocation && (
-          <div className="space-y-4">
-            <div className="flex gap-4 items-center">
-              <div className="w-12 h-12 rounded-xl bg-[#1A1A1A] border border-[#333333] flex items-center justify-center text-xl shrink-0">
-                🌐
-              </div>
-              <div>
-                <div className="text-sm font-semibold text-white">
-                  {ev.geolocation.city}, {ev.geolocation.country}
-                </div>
-                <div className="text-xs font-mono text-[#666666] mt-0.5">
-                  {ev.geolocation.lat.toFixed(4)}, {ev.geolocation.lon.toFixed(4)}
-                </div>
-              </div>
-            </div>
-            <Panel>
-              <KV label="ASN"           value={ev.geolocation.asn} />
-              <KV label="ISP"           value={ev.geolocation.isp} />
-              <KV label="Organización"  value={ev.geolocation.org} />
-              <KV label="Región"        value={ev.geolocation.region} />
-            </Panel>
-          </div>
-        )}
+  if (ev.fileInfo) {
+    rows.push(["Archivo", `${ev.fileInfo.name} (${ev.fileInfo.size})`]);
+    if (ev.fileInfo.sha256) {
+      rows.push(["SHA-256", `${ev.fileInfo.sha256.slice(0, 16)}…${ev.fileInfo.sha256.slice(-8)}`]);
+    }
+    if (ev.fileInfo.entropy !== undefined) {
+      const level = ev.fileInfo.entropy >= 7.2 ? "alta / posible ofuscación" : ev.fileInfo.entropy >= 6.0 ? "moderada" : "normal";
+      rows.push(["Entropía", `${ev.fileInfo.entropy.toFixed(2)} / 8.00 (${level})`]);
+    }
+  }
 
-        {/* Reputación */}
-        {active === "reputation" && ev.reputation && (
-          <div className="space-y-4">
-            {/* Score */}
-            <div className="flex items-center gap-4">
-              <div className={`w-16 h-16 rounded-2xl flex flex-col items-center justify-center border shrink-0 ${
-                ev.reputation.abuseScore > 70
-                  ? "bg-[#FF3333]/10 border-[#FF3333]/30 text-[#FF3333]"
-                  : ev.reputation.abuseScore > 30
-                  ? "bg-[#A3A3A3]/10 border-[#A3A3A3]/30 text-[#A3A3A3]"
-                  : "bg-[#E0E0E0]/10 border-[#E0E0E0]/30 text-[#E0E0E0]"
-              }`}>
-                <span className="text-xl font-black">{ev.reputation.abuseScore}</span>
-                <span className="text-[9px] tracking-widest uppercase">ABUSE</span>
-              </div>
-              <div className="text-xs font-mono text-[#888888] space-y-1">
-                <div><span className="text-white font-bold">{ev.reputation.totalReports}</span> reportes (90d)</div>
-                {ev.reputation.lastReported && (
-                  <div>Último: {ev.reputation.lastReported.slice(0,10)}</div>
-                )}
-              </div>
-            </div>
-            {/* Blacklists */}
-            <div className="space-y-2">
-              {ev.reputation.blacklists.map((b) => (
-                <div key={b.name} className="flex items-center justify-between rounded-xl bg-[#0A0A0A] border border-[#333333] px-4 py-2.5">
-                  <span className="text-xs font-medium text-white">{b.name}</span>
-                  <span className={`text-[10px] font-bold tracking-widest px-2.5 py-1 rounded-full border ${
-                    b.listed
-                      ? "bg-[#FF3333] text-white border-[#FF3333]"
-                      : "bg-[#E0E0E0]/15 text-[#E0E0E0] border-[#E0E0E0]/30"
-                  }`}>
-                    {b.listed ? "LISTADO" : "LIMPIO"}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+  if (ev.permissions && ev.permissions.length > 0) {
+    const risky = ev.permissions.filter((p) => p.requested && (p.severity === "critical" || p.severity === "high")).length;
+    const total = ev.permissions.filter((p) => p.requested).length;
+    rows.push(["Permisos APK", `${risky} peligrosos / ${total} solicitados`]);
+  }
 
-        {/* Puertos */}
-        {active === "ports" && ev.ports && (
-          <div className="space-y-2">
-            {ev.ports.map((p) => (
-              <div key={p.port} className="flex items-center justify-between rounded-xl bg-[#0A0A0A] border border-[#333333] px-4 py-3">
-                <div>
-                  <span className="text-sm font-mono font-bold text-white">{p.port}</span>
-                  <span className="text-[#666666] font-mono text-sm">/tcp</span>
-                  <span className="text-xs text-[#888888] ml-3">{p.service}</span>
-                </div>
-                <span className={`text-[10px] font-bold tracking-widest px-2.5 py-1 rounded-full border ${
-                  p.risk === "critical" || p.risk === "high"
-                    ? "bg-[#FF3333] text-white border-[#FF3333]"
-                    : p.risk === "medium"
-                    ? "bg-[#A3A3A3] text-black border-[#A3A3A3]"
-                    : "bg-[#E0E0E0] text-black border-[#E0E0E0]"
-                }`}>
-                  {p.risk.toUpperCase()}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
+  if (ev.vtDetections && ev.vtDetections.length > 0) {
+    const tag = getSourceTag(src, ["virustotal"], isLive);
+    rows.push(["Detecciones motores", `${ev.vtDetections.length} motores alertan${tag}`]);
+  }
 
-        {/* Archivo / Hash */}
-        {active === "file" && ev.fileInfo && (
-          <div className="space-y-4">
-            <Panel>
-              <KV label="Nombre"  value={ev.fileInfo.name} />
-              <KV label="Tamaño"  value={ev.fileInfo.size} />
-              <KV label="Tipo"    value={ev.fileInfo.type} />
-              {ev.fileInfo.entropy != null && (
-                <KV label="Entropía" value={`${ev.fileInfo.entropy.toFixed(2)} / 8.0`} accent="text-[#E0E0E0]" />
-              )}
-              <KV label="MD5"    value={ev.fileInfo.md5}    accent="text-white font-mono" />
-              <KV label="SHA1"   value={ev.fileInfo.sha1}   accent="text-white font-mono" />
-              <KV label="SHA256" value={ev.fileInfo.sha256} accent="text-white font-mono" />
-              {ev.ssdeep && <KV label="ssdeep" value={ev.ssdeep} accent="text-[#888888]" />}
-            </Panel>
-            {ev.vtDetections && ev.vtDetections.length > 0 && (
-              <div>
-                <div className="text-xs font-semibold text-[#A3A3A3] mb-2 uppercase tracking-wider">VirusTotal</div>
-                <div className="rounded-xl bg-[#0A0A0A] border border-[#333333] divide-y divide-[#222222]">
-                  {ev.vtDetections.map((v, i) => (
-                    <div key={i} className="flex justify-between px-4 py-2 text-xs font-mono">
-                      <span className="text-[#888888]">{v.engine}</span>
-                      <span className={v.result === "Clean" ? "text-[#E0E0E0]" : "text-[#FF3333] font-bold"}>{v.result}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-            {ev.permissions && ev.permissions.length > 0 && (
-              <div>
-                <div className="text-xs font-semibold text-[#A3A3A3] mb-2 uppercase tracking-wider">Permisos APK</div>
-                <div className="space-y-2 max-h-64 overflow-auto pr-1">
-                  {ev.permissions.map((p) => (
-                    <div key={p.name} className="rounded-xl bg-[#0A0A0A] border border-[#333333] p-3">
-                      <div className="flex items-center gap-2 mb-1">
-                        <span className={`w-2 h-2 rounded-full ${
-                          p.severity === "critical" || p.severity === "high"
-                            ? "bg-[#FF3333]"
-                            : p.severity === "medium"
-                            ? "bg-[#A3A3A3]"
-                            : "bg-[#E0E0E0]"
-                        }`} />
-                        <span className="text-xs font-mono font-semibold text-white truncate">{p.name}</span>
-                      </div>
-                      <p className="text-xs text-[#888888] leading-relaxed">{p.description}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+  if (ev.iocs && ev.iocs.length > 0) {
+    rows.push(["IOCs extraídos", `${ev.iocs.length} indicador${ev.iocs.length > 1 ? "es" : ""}`]);
+  }
 
-        {/* IoCs */}
-        {active === "iocs" && ev.iocs && (
-          <div className="rounded-xl bg-[#0A0A0A] border border-[#333333] overflow-hidden">
-            <table className="w-full text-xs font-mono">
-              <thead className="bg-[#121212] text-[#666666]">
-                <tr>
-                  <th className="text-left px-4 py-2.5 font-medium uppercase">Tipo</th>
-                  <th className="text-left px-4 py-2.5 font-medium uppercase">Valor</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#222222]">
-                {ev.iocs.map((ioc, idx) => (
-                  <tr key={idx} className="hover:bg-[#1A1A1A]/40">
-                    <td className="px-4 py-2.5 text-[#666666] whitespace-nowrap">{ioc.type}</td>
-                    <td className="px-4 py-2.5 text-white break-all font-mono">{ioc.value}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+  rows.push(["Fecha de análisis", formatDate(result.timestamp)]);
 
-      </div>
-    </div>
-  );
+  return rows.slice(0, 7);
 }
 
-// ── ThreatReport ──────────────────────────────────────────────────────────────
+function buildFiveActions(result: ScanResult): string[] {
+  const base = result.recommendations
+    .map((r) => r.trim())
+    .filter((r) => r.length > 0);
+
+  const fallbacksByContext: Record<string, string[]> = {
+    url: [
+      "Cierra el enlace de inmediato y no ingreses contraseñas, códigos 2FA ni datos bancarios.",
+      "Si ya enviaste credenciales, cámbialas de inmediato en el sitio oficial y en cuentas donde las repitas.",
+      "Activa verificación en dos pasos (2FA por app autenticadora) en las cuentas relacionadas.",
+      "Bloquea el dominio en tu DNS, firewall corporativo o filtro de correo entrante.",
+      "Reporta la URL a Google Safe Browsing y audita accesos recientes en los logs de red.",
+    ],
+    apk: [
+      "No instales este archivo APK y elimínalo de inmediato de tu carpeta de descargas.",
+      "Si ya fue instalado, desconecta Wi-Fi/datos móviles y desinstálalo desde el Modo Seguro de Android.",
+      "Revoca permisos de Accesibilidad y Administrador de dispositivos en Ajustes si bloquea la desinstalación.",
+      "Cambia desde otro dispositivo limpio las contraseñas de banca, correo y cuentas críticas.",
+      "Ejecuta un análisis con Google Play Protect y bloquea cualquier IP o dominio C2 detectado.",
+    ],
+    ip: [
+      "Bloquea esta IP en tu firewall perimetral o WAF si detectas tráfico hacia rutas sensibles.",
+      "Audita los logs de autenticación de las últimas 48h buscando intentos de fuerza bruta desde esta IP.",
+      "Aplica rate limiting estricto y bloqueo temporal tras múltiples intentos fallidos de acceso.",
+      "Deshabilita el acceso SSH por contraseña y exige autenticación por llaves públicas.",
+      "Agrega esta dirección a las listas de vigilancia de tu SIEM o fail2ban.",
+    ],
+    hash: [
+      "No ejecutes el binario asociado a este hash y muévelo a cuarentena aislada.",
+      "Busca este SHA-256/MD5 en tus endpoints o EDR para verificar si estuvo presente en otros equipos.",
+      "Desconecta de la red cualquier equipo donde el archivo haya sido ejecutado.",
+      "Restaura archivos afectados desde copias de seguridad verificadas y rota credenciales locales.",
+      "Registra el hash en las reglas de bloqueo de tu antivirus o política AppLocker/EDR.",
+    ],
+    clean: [
+      "No se detectaron amenazas activas; puedes continuar con precaución estándar.",
+      "Verifica siempre que el dominio o remitente coincida letra por letra antes de autenticarte.",
+      "Evita reutilizar contraseñas entre distintos servicios y mantén 2FA habilitado.",
+      "Mantén navegador, sistema operativo y certificados raíz actualizados.",
+      "Si el recurso solicita descargas inesperadas o permisos inusuales, vuelve a escanearlo.",
+    ],
+  };
+
+  const poolKey =
+    result.verdict === "clean"
+      ? "clean"
+      : result.type === "apk"
+      ? "apk"
+      : result.type === "ip"
+      ? "ip"
+      : result.type === "hash" || result.type === "file"
+      ? "hash"
+      : "url";
+
+  const merged: string[] = [];
+  const seen = new Set<string>();
+
+  for (const item of [...base, ...fallbacksByContext[poolKey]]) {
+    const key = item.toLowerCase().slice(0, 40);
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(item);
+    }
+    if (merged.length >= 5) break;
+  }
+
+  return merged;
+}
 
 export function ThreatReport({
   result,
   onNewScan,
 }: {
   result: ScanResult;
-  onNewScan?: () => void;
+  onNewScan: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [showDeepEvidence, setShowDeepEvidence] = useState(false);
 
-  const counts = result.findings.reduce((acc, f) => {
-    acc[f.severity] = (acc[f.severity] || 0) + 1;
-    return acc;
-  }, {} as Record<string, number>);
+  const isLive = Boolean(result.isLive || result.dataSource === "live");
+  const threatClass = classifyThreat(result);
 
-  const verdictStyle =
+  const sortedFindings = [...result.findings].sort(
+    (a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity)
+  );
+
+  const counts = { critical: 0, high: 0, medium: 0, low: 0 };
+  for (const f of sortedFindings) {
+    if (f.severity in counts) {
+      counts[f.severity as keyof typeof counts] += 1;
+    }
+  }
+
+  const telemetryRows = buildTelemetryRows(result);
+  const actions = buildFiveActions(result);
+
+  const verdictLabel =
     result.verdict === "malicious"
-      ? { ring: "border-[#FF3333]/40", bg: "from-[#FF3333]/10", badge: "bg-[#FF3333] text-white border-[#FF3333]", label: "● MALICIOSO" }
+      ? "Malicioso"
       : result.verdict === "suspicious"
-      ? { ring: "border-[#A3A3A3]/40", bg: "from-[#A3A3A3]/10", badge: "bg-[#A3A3A3] text-black border-[#A3A3A3]", label: "● SOSPECHOSO" }
-      : { ring: "border-[#E0E0E0]/30", bg: "from-[#E0E0E0]/5", badge: "bg-[#E0E0E0] text-black border-[#E0E0E0]", label: "● LIMPIO" };
+      ? "Sospechoso"
+      : result.verdict === "clean"
+      ? "Limpio"
+      : "Desconocido";
 
-  const gradeColor =
-    result.riskScore >= 75
-      ? "text-[#FF3333] border-[#FF3333]/30 bg-[#FF3333]/10"
-      : result.riskScore >= 40
-      ? "text-[#A3A3A3] border-[#A3A3A3]/30 bg-[#A3A3A3]/10"
-      : "text-[#E0E0E0] border-[#E0E0E0]/30 bg-[#E0E0E0]/10";
+  const verdictPillClass =
+    result.verdict === "malicious"
+      ? SEV_PILL.critical
+      : result.verdict === "suspicious"
+      ? SEV_PILL.high
+      : "text-[#D8D8D8] bg-white/6 border-white/20";
 
-  const getExportData = () => ({
-    ...result,
-    _metadata: {
-      engine: "SecScanner 0.1 Threat Intelligence Engine",
-      dataSource: result.isLive ? "live_verified" : "simulated_heuristic",
-      exportedAt: new Date().toISOString(),
-      verifiedSources: result.sources || {},
-    },
-  });
-
-  const copyJSON = () => {
-    navigator.clipboard.writeText(JSON.stringify(getExportData(), null, 2));
+  const handleCopyIoc = async () => {
+    try {
+      await navigator.clipboard.writeText(result.normalizedInput || result.input);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignorar si clipboard no está disponible
+    }
   };
 
-  const downloadJSON = () => {
-    const data = getExportData();
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const handleExportJson = () => {
+    const payload = {
+      ...result,
+      dataSource: isLive ? "live" : "simulated",
+      simulatedNotice: isLive
+        ? undefined
+        : "Este reporte contiene módulos heurísticos/simulados marcados explícitamente.",
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `secscanner_${result.type}_${result.id.slice(0, 16)}.json`;
+    a.download = `secscanner-${result.type}-${result.id.slice(0, 8)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  const shareUrl = () => {
-    const url = `${window.location.origin}/scan/${result.id}`;
-    navigator.clipboard.writeText(url).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
+  const handlePrint = () => {
+    window.print();
   };
 
+  const hasDeepTables = Boolean(
+    (result.evidence.permissions && result.evidence.permissions.length > 0) ||
+      (result.evidence.httpHeaders && Object.keys(result.evidence.httpHeaders).length > 0) ||
+      (result.evidence.ports && result.evidence.ports.length > 0) ||
+      (result.evidence.vtDetections && result.evidence.vtDetections.length > 0) ||
+      (result.evidence.redirectChain && result.evidence.redirectChain.length > 0) ||
+      (result.evidence.iocs && result.evidence.iocs.length > 0)
+  );
+
   return (
-    <div className="w-full space-y-5 animate-glitch-in">
-
-      {/* ── Resumen ejecutivo ── */}
-      <div className={`rounded-2xl border px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-center gap-4 max-w-full box-border overflow-hidden ${
-        result.verdict === "malicious"
-          ? "border-[#FF3333]/40 bg-[#FF3333]/5"
-          : result.verdict === "suspicious"
-          ? "border-[#A3A3A3]/40 bg-[#A3A3A3]/5"
-          : "border-[#E0E0E0]/30 bg-[#E0E0E0]/5"
-      }`}>
-        {/* Score grande con tipografia fluida clamp */}
-        <div className={`text-[clamp(2.25rem,6vw,3.5rem)] font-black tabular-nums shrink-0 leading-none ${
-          result.riskScore >= 75 ? "text-[#FF3333]" : result.riskScore >= 40 ? "text-[#A3A3A3]" : "text-[#E0E0E0]"
-        }`}>
-          {result.riskScore}
-          <span className="text-[clamp(0.95rem,2.2vw,1.25rem)] font-normal text-[#666666] ml-1">/100</span>
-        </div>
-        {/* Separador vertical */}
-        <div className="hidden sm:block w-px h-12 bg-[#333333] shrink-0" />
-        {/* Texto */}
-        <div className="flex-1 min-w-0">
-          <div className="flex flex-wrap items-center gap-2 mb-1.5">
-            <span className={`text-xs font-black tracking-widest px-3 py-1 rounded-full border ${
-              result.verdict === "malicious"
-                ? "bg-[#FF3333] text-white border-[#FF3333]"
-                : result.verdict === "suspicious"
-                ? "bg-[#A3A3A3] text-black border-[#A3A3A3]"
-                : "bg-[#E0E0E0] text-black border-[#E0E0E0]"
-            }`}>
-              {result.verdict === "malicious" ? "● MALICIOSO" : result.verdict === "suspicious" ? "● SOSPECHOSO" : "● LIMPIO"}
+    <div className="w-full space-y-3.5 animate-fade-up">
+      {/* ── 1. CABECERA BENTO DIRECTA AL GRANO ── */}
+      <section className="rounded-xl bg-[#0D0D0D]/90 backdrop-blur-xl border border-white/12 p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_auto] gap-6 items-center">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2 mb-2.5">
+            <span className="inline-flex items-center font-mono text-[10.5px] font-bold tracking-[0.08em] uppercase px-2.5 py-1 rounded bg-white text-black">
+              {threatClass}
             </span>
-            <span className="text-xs font-mono text-[#A3A3A3]">
-              Grado {result.grade} · {result.type.toUpperCase()} · Confianza {result.confidence}
-            </span>
-            <VerificationBadge result={result} />
-          </div>
-          <p className="text-xs sm:text-sm text-[#D4D4D4] leading-relaxed line-clamp-2">{result.summary}</p>
-        </div>
-      </div>
-
-      {/* ── Barra superior ── */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 max-w-full">
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[10px] sm:text-[11px] font-mono text-[#666666]">
-          <span className="px-2.5 py-1 rounded-full bg-[#121212] border border-[#333333]">
-            ID: {result.id.slice(0, 16).toUpperCase()}
-          </span>
-          <span className="px-2.5 py-1 rounded-full bg-[#121212] border border-[#333333]">
-            {formatDate(result.timestamp)}
-          </span>
-          <span className="px-2.5 py-1 rounded-full bg-[#121212] border border-[#333333]">
-            {result.scanDurationMs} ms
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {onNewScan && (
-            <button
-              onClick={onNewScan}
-              className="px-3.5 sm:px-4 py-2 rounded-lg bg-white text-black text-xs sm:text-sm font-bold hover:bg-[#E0E0E0] transition neon-hover border border-transparent whitespace-nowrap"
+            <span
+              className={`inline-flex items-center font-mono text-[10px] font-bold tracking-[0.08em] uppercase px-2 py-0.5 rounded border ${verdictPillClass}`}
             >
-              Nuevo análisis
+              {verdictLabel}
+            </span>
+            <span className="inline-flex items-center font-mono text-[10.5px] uppercase text-[#CCCCCC] bg-white/5 border border-white/12 px-2 py-0.5 rounded">
+              {result.type}
+            </span>
+            <span
+              title={
+                isLive
+                  ? "Consulta ejecutada con verificación en vivo."
+                  : "Incluye módulos heurísticos/simulados marcados en la evidencia."
+              }
+              className={`inline-flex items-center font-mono text-[10.5px] px-2 py-0.5 rounded border ${
+                isLive
+                  ? "text-[#E0E0E0] bg-white/5 border-white/20"
+                  : "text-[#E5B842] bg-[#E5B842]/10 border-[#E5B842]/28"
+              }`}
+            >
+              {isLive ? "Verificado en vivo" : "Heurística local + módulos simulados"}
+            </span>
+            <span className="font-mono text-[11px] text-[#8A8A8A] tabular-nums">
+              {(result.scanDurationMs / 1000).toFixed(2)}s
+            </span>
+          </div>
+
+          <h1 className="font-mono text-base sm:text-lg font-semibold text-white break-all tracking-tight mb-3">
+            {result.normalizedInput || result.input}
+          </h1>
+
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
+            <button
+              type="button"
+              onClick={handleExportJson}
+              className="font-mono text-[11px] font-bold px-3 py-1.5 rounded-md bg-white text-black hover:bg-[#E0E0E0] transition cursor-pointer"
+            >
+              Exportar JSON
             </button>
-          )}
-          <button
-            onClick={copyJSON}
-            className="px-3 sm:px-4 py-2 rounded-lg bg-[#121212] border border-[#333333] text-xs sm:text-sm font-medium text-[#A3A3A3] hover:text-white hover:bg-[#1A1A1A] transition whitespace-nowrap"
-          >
-            Copiar JSON
-          </button>
-          <button
-            onClick={downloadJSON}
-            className="px-3 sm:px-4 py-2 rounded-lg bg-[#121212] border border-[#333333] text-xs sm:text-sm font-medium text-[#A3A3A3] hover:text-white hover:bg-[#1A1A1A] transition flex items-center gap-1.5 whitespace-nowrap"
-            title="Descargar reporte forense estructurado en formato JSON"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-            <span className="hidden sm:inline">Exportar JSON</span>
-          </button>
-          <button
-            onClick={shareUrl}
-            className="px-3 sm:px-4 py-2 rounded-lg bg-[#121212] border border-[#333333] text-xs sm:text-sm font-medium text-[#A3A3A3] hover:text-white hover:bg-[#1A1A1A] transition flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M4 12v8a2 2 0 002 2h12a2 2 0 002-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/>
-            </svg>
-            <span className="hidden sm:inline">{copied ? "¡Copiado!" : "Compartir"}</span>
-          </button>
-          <button
-            onClick={() => window.print()}
-            className="hidden md:inline-flex px-3 sm:px-4 py-2 rounded-lg bg-[#121212] border border-[#333333] text-xs sm:text-sm font-medium text-[#A3A3A3] hover:text-white hover:bg-[#1A1A1A] transition whitespace-nowrap"
-          >
-            Imprimir
-          </button>
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="font-mono text-[11px] px-3 py-1.5 rounded-md bg-[#141414]/85 border border-white/12 text-[#CCCCCC] hover:border-white/30 hover:text-white transition cursor-pointer"
+            >
+              Imprimir PDF
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyIoc}
+              className="font-mono text-[11px] px-3 py-1.5 rounded-md bg-[#141414]/85 border border-white/12 text-[#CCCCCC] hover:border-white/30 hover:text-white transition cursor-pointer"
+            >
+              {copied ? "IOC copiado" : "Copiar IOC"}
+            </button>
+            <button
+              type="button"
+              onClick={onNewScan}
+              className="font-mono text-[11px] px-3 py-1.5 rounded-md bg-[#141414]/85 border border-white/12 text-[#CCCCCC] hover:border-white/30 hover:text-white transition cursor-pointer"
+            >
+              Nuevo escaneo
+            </button>
+          </div>
         </div>
-      </div>
 
-      {/* ── Hero card ── */}
-      <div className={`rounded-2xl border overflow-hidden ${verdictStyle.ring} bg-gradient-to-br ${verdictStyle.bg} via-[#121212] to-[#0A0A0A] shadow-2xl max-w-full box-border`}>
-        <div className="p-4 sm:p-6 lg:p-7">
-          <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-4 md:gap-6 items-start">
-            <div className="min-w-0 max-w-full">
-              {/* Badges de estado */}
-              <div className="flex flex-wrap items-center gap-2 mb-3">
-                <span className={`px-3 py-1 rounded-full text-xs font-bold tracking-widest border ${verdictStyle.badge}`}>
-                  {verdictStyle.label}
-                </span>
-                <span className="px-3 py-1 rounded-full text-xs font-mono bg-[#1A1A1A] border border-[#333333] text-white">
-                  {result.type.toUpperCase()} · {result.confidence}
-                </span>
-                <span className={`px-3 py-1 rounded-full text-xs font-bold tracking-widest border ${gradeColor}`}>
-                  GRADO {result.grade}
-                </span>
-              </div>
-
-              {/* Indicador con tipografia fluida */}
-              <h1 className="text-[clamp(1.1rem,3vw,1.35rem)] font-semibold text-white break-all leading-snug font-mono">
-                {result.normalizedInput}
-              </h1>
-              <p className="mt-2 text-xs sm:text-sm leading-relaxed text-[#A3A3A3] max-w-[640px]">
-                {result.summary}
-              </p>
-
-              {/* Barra de riesgo */}
-              <div className="mt-5">
-                <RiskBar score={result.riskScore} />
-                <div className="flex justify-between mt-1.5 text-[10px] font-mono tracking-widest text-[#666666]">
-                  <span>0 — Seguro</span>
-                  <span>100 — Crítico</span>
-                </div>
-              </div>
-
-              {/* Conteo por severidad */}
-              <div className="mt-4 flex flex-wrap gap-2">
-                {(["critical", "high", "medium", "low", "info"] as Severity[]).map((sev) => (
-                  <div
-                    key={sev}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0A0A0A] border border-[#333333]"
-                  >
-                    <span className={`w-2 h-2 rounded-full ${severityStyle[sev].dot}`} />
-                    <span className="text-[11px] font-mono text-[#888888] uppercase">{severityLabel(sev)}</span>
-                    <span className={`text-sm font-black ml-1 ${
-                      sev === "critical" || sev === "high"
-                        ? "text-[#FF3333]"
-                        : sev === "medium"
-                        ? "text-[#A3A3A3]"
-                        : "text-[#666666]"
-                    }`}>
-                      {counts[sev] || 0}
-                    </span>
-                  </div>
-                ))}
-              </div>
+        <div className="flex items-center gap-5 lg:pl-6 lg:border-l lg:border-white/10 pt-4 lg:pt-0 border-t lg:border-t-0 border-white/10">
+          <RiskGauge score={result.riskScore} grade={result.grade} verdict={result.verdict} />
+          <div className="grid grid-cols-2 gap-x-4 gap-y-2 font-mono text-[11px] tabular-nums text-[#CCCCCC]">
+            <div className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-[2px] bg-[#FF3333] inline-block" />
+              <span>{counts.critical} Crítico</span>
             </div>
-
-            {/* Gauge */}
-            <div className="flex items-center md:items-start justify-center md:justify-end w-full">
-              <div className="w-full sm:w-auto max-w-[240px] mx-auto md:mx-0 bg-[#0A0A0A]/90 rounded-2xl border border-[#333333] p-4 sm:p-5 flex flex-col items-center gap-4 shadow-xl">
-                <RiskGauge score={result.riskScore} grade={result.grade} verdict={result.verdict} />
-                <div className="w-full space-y-1.5 text-[11px] font-mono">
-                  <div className="flex justify-between text-[#666666]">
-                    <span>Motor</span>
-                    <span className="text-white">{result.isLive ? "ThreatIntel v1.0" : "Heurística v0.1"}</span>
-                  </div>
-                  <div className="flex justify-between text-[#666666]">
-                    <span>Fuentes</span>
-                    <span className="text-white">{result.isLive ? "APIs en Vivo" : "Simuladas"}</span>
-                  </div>
-                  <div className="flex justify-between text-[#666666]">
-                    <span>Verificación</span>
-                    <span className="text-white">{result.isLive ? "100% Real" : "Demo"}</span>
-                  </div>
-                  <div className="pt-2 border-t border-[#222222]">
-                    <VerificationBadge result={result} />
-                  </div>
-                </div>
-              </div>
+            <div className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-[2px] bg-[#FF7A2F] inline-block" />
+              <span>{counts.high} Alto</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-[2px] bg-[#E5B842] inline-block" />
+              <span>{counts.medium} Medio</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-[2px] bg-[#78A9FF] inline-block" />
+              <span>{counts.low} Bajo</span>
             </div>
           </div>
         </div>
+      </section>
+
+      {/* ── 2. CUERPO BENTO (IZQUIERDA: QUÉ SE ENCONTRÓ | DERECHA: TELEMETRÍA + 5 PASOS) ── */}
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.35fr)_minmax(270px,0.95fr)] gap-3.5 items-start">
+        {/* Columna izquierda: Hallazgos detallados y comprensibles */}
+        <section
+          aria-label="Hallazgos detallados"
+          className="rounded-xl bg-[#0D0D0D]/90 backdrop-blur-xl border border-white/12 overflow-hidden"
+        >
+          <div className="px-4 sm:px-5 py-3 border-b border-white/8 bg-[#080808]/60 flex items-center justify-between gap-2 font-mono text-[11px] uppercase tracking-[0.08em] text-[#8A8A8A]">
+            <span>Qué se encontró ({sortedFindings.length})</span>
+            <span>Detalle por severidad</span>
+          </div>
+
+          {sortedFindings.length === 0 ? (
+            <div className="p-6 text-sm text-[#CCCCCC] leading-relaxed">
+              No se encontraron indicadores de phishing, malware ni anomalías estructurales en este objetivo.
+            </div>
+          ) : (
+            <div>
+              {sortedFindings.map((finding) => (
+                <article
+                  key={finding.id}
+                  className={`p-4 sm:p-5 border-b border-white/7 last:border-b-0 border-l-[3px] ${SEV_BORDER[finding.severity]}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`inline-flex items-center font-mono text-[10px] font-bold tracking-[0.08em] uppercase px-2 py-0.5 rounded border ${SEV_PILL[finding.severity]}`}
+                      >
+                        {severityLabel(finding.severity)}
+                      </span>
+                      <h2 className="text-sm font-semibold text-white">
+                        {finding.title}
+                      </h2>
+                    </div>
+
+                    {(finding.mitre || finding.cwe) && (
+                      <span className="inline-flex items-center font-mono text-[10.5px] text-[#CCCCCC] bg-white/5 border border-white/12 px-2 py-0.5 rounded">
+                        {[finding.mitre, finding.cwe].filter(Boolean).join(" · ")}
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-[13px] text-[#CCCCCC] leading-relaxed mb-2.5">
+                    {finding.description}
+                  </p>
+
+                  {finding.evidence && (
+                    <div className="font-mono text-[11.5px] text-[#E0E0E0] bg-[#080808]/95 border border-white/8 rounded-md px-3 py-2 overflow-x-auto">
+                      {finding.evidence}
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Columna derecha: Telemetría + Qué hacer ahora (5 pasos) */}
+        <aside className="space-y-3.5">
+          {/* Telemetría */}
+          <section
+            aria-label="Telemetría técnica"
+            className="rounded-xl bg-[#0D0D0D]/90 backdrop-blur-xl border border-white/12 overflow-hidden"
+          >
+            <div className="px-4 sm:px-5 py-3 border-b border-white/8 bg-[#080808]/60 flex items-center justify-between gap-2 font-mono text-[11px] uppercase tracking-[0.08em] text-[#8A8A8A]">
+              <span>Telemetría ({result.type.toUpperCase()})</span>
+              <span>Datos técnicos</span>
+            </div>
+
+            <div className="px-4 sm:px-5 py-3">
+              <table className="w-full border-collapse text-xs">
+                <tbody>
+                  {telemetryRows.map(([label, value]) => (
+                    <tr key={label} className="border-b border-white/6 last:border-b-0">
+                      <td className="py-2 pr-3 font-mono text-[11px] text-[#8A8A8A] w-[38%] align-top">
+                        {label}
+                      </td>
+                      <td className="py-2 font-mono text-[#E0E0E0] break-words align-top">
+                        {value}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              {hasDeepTables && (
+                <button
+                  type="button"
+                  onClick={() => setShowDeepEvidence((v) => !v)}
+                  className="mt-3 w-full font-mono text-[11px] py-2 px-3 rounded-md bg-[#141414]/85 border border-white/12 text-[#CCCCCC] hover:border-white/30 hover:text-white transition cursor-pointer print:hidden"
+                >
+                  {showDeepEvidence
+                    ? "Ocultar evidencia técnica completa"
+                    : "Ver evidencia técnica completa"}
+                </button>
+              )}
+            </div>
+          </section>
+
+          {/* Qué hacer ahora (5 pasos concretos de mitigación) */}
+          <section
+            aria-label="Qué hacer ahora"
+            className="rounded-xl bg-[#0D0D0D]/90 backdrop-blur-xl border border-white/12 overflow-hidden"
+          >
+            <div className="px-4 sm:px-5 py-3 border-b border-white/8 bg-[#080808]/60 flex items-center justify-between gap-2 font-mono text-[11px] uppercase tracking-[0.08em] text-[#8A8A8A]">
+              <span>Qué hacer ahora ({actions.length} pasos)</span>
+              <span>Mitigación rápida</span>
+            </div>
+
+            <div className="px-4 sm:px-5 py-3.5">
+              <ol className="space-y-2.5">
+                {actions.map((step, idx) => (
+                  <li
+                    key={idx}
+                    className="flex items-baseline gap-2.5 text-[12.5px] text-[#CCCCCC] leading-snug pb-2.5 border-b border-white/6 last:pb-0 last:border-b-0"
+                  >
+                    <span className="font-mono text-[10.5px] font-bold text-white shrink-0 tabular-nums">
+                      0{idx + 1}
+                    </span>
+                    <span>{step}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          </section>
+        </aside>
       </div>
 
-      {/* ── Hallazgos ── */}
-      <div className="rounded-2xl border border-[#333333] bg-[#121212]/80 overflow-hidden shadow-xl max-w-full box-border">
-        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#333333] flex items-center justify-between bg-[#0E0E0E]">
-          <h2 className="text-xs sm:text-sm font-bold tracking-widest text-white uppercase">HALLAZGOS</h2>
-          <span className="text-xs font-mono px-2.5 py-1 rounded-full bg-[#1A1A1A] border border-[#333333] text-[#A3A3A3]">
-            {result.findings.length} total
-          </span>
-        </div>
-        <div className="p-3 sm:p-4">
-          <FindingsAccordion result={result} />
-        </div>
-      </div>
+      {/* ── 3. EVIDENCIA TÉCNICA PROFUNDA OPCIONAL (SIN PERDER NINGÚN DATO FORENSE) ── */}
+      {showDeepEvidence && hasDeepTables && (
+        <section className="rounded-xl bg-[#0D0D0D]/90 backdrop-blur-xl border border-white/12 overflow-hidden">
+          <div className="px-4 sm:px-5 py-3 border-b border-white/8 bg-[#080808]/60 flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.08em] text-[#8A8A8A]">
+            <span>Evidencia técnica completa</span>
+            <span>{isLive ? "Consulta en vivo" : "Incluye módulos simulados"}</span>
+          </div>
 
-      {/* ── Evidencia técnica (tabs) ── */}
-      <EvidenceTabs result={result} />
+          <div className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+            {result.evidence.permissions && result.evidence.permissions.length > 0 && (
+              <div className="rounded-lg bg-[#080808]/85 border border-white/8 p-4">
+                <div className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#8A8A8A] mb-3">
+                  Permisos APK ({result.evidence.permissions.length})
+                </div>
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                  {result.evidence.permissions.map((perm) => (
+                    <div key={perm.name} className="flex items-start justify-between gap-2 text-xs pb-2 border-b border-white/6 last:border-b-0">
+                      <div className="min-w-0">
+                        <div className="font-mono text-white break-all">{perm.name}</div>
+                        <div className="text-[#8A8A8A] mt-0.5">{perm.description}</div>
+                      </div>
+                      <span className={`font-mono text-[10px] uppercase px-1.5 py-0.5 rounded border shrink-0 ${SEV_PILL[perm.severity]}`}>
+                        {severityLabel(perm.severity)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
-      {/* ── Recomendaciones ── */}
-      <div className="rounded-2xl border border-[#333333] bg-[#121212]/80 p-4 sm:p-6 shadow-xl max-w-full box-border">
-        <h3 className="text-xs font-bold tracking-widest text-[#A3A3A3] mb-4 uppercase">RECOMENDACIONES</h3>
-        <ul className="space-y-3">
-          {result.recommendations.map((r, i) => (
-            <li key={i} className="flex gap-3 text-xs sm:text-sm text-[#D4D4D4]">
-              <span className="mt-0.5 w-6 h-6 rounded-full bg-white/10 border border-white/20 flex items-center justify-center text-white text-xs font-bold shrink-0">
-                {i + 1}
-              </span>
-              <span className="leading-relaxed">{r}</span>
-            </li>
-          ))}
-        </ul>
-        <div className="mt-5 rounded-xl bg-[#1A1A1A] border border-[#333333] p-3.5 sm:p-4 flex gap-3">
-          <span className="text-white text-base shrink-0">ℹ</span>
-          <p className="text-xs leading-relaxed text-[#A3A3A3]">
-            <span className="font-bold text-white">Aviso legal: </span>
-            Este análisis combina inteligencia de amenazas en vivo (VirusTotal, AbuseIPDB, Shodan, ThreatFox, RDAP) con heurística local y análisis estático. Los archivos se procesan en memoria y no se almacenan. Tus consultas no se persisten en bases de datos externas (arquitectura local-first, historial solo en tu navegador). Para incidentes confirmados, escala al CERT/CSIRT correspondiente y aplica las medidas de contención sugeridas.
-          </p>
-        </div>
-      </div>
+            {result.evidence.httpHeaders && Object.keys(result.evidence.httpHeaders).length > 0 && (
+              <div className="rounded-lg bg-[#080808]/85 border border-white/8 p-4">
+                <div className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#8A8A8A] mb-3">
+                  Cabeceras HTTP
+                </div>
+                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1 font-mono text-[11px]">
+                  {Object.entries(result.evidence.httpHeaders).map(([k, v]) => (
+                    <div key={k} className="pb-1.5 border-b border-white/6 last:border-b-0">
+                      <span className="text-[#8A8A8A]">{k}: </span>
+                      <span className="text-[#E0E0E0] break-all">{v}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
-      {/* Footer del reporte */}
-      <div className="text-center text-[11px] font-mono text-[#555555] pb-2">
-        SecScanner Engine {result.isLive ? "v1.0 (Live)" : "v0.1"} · {result.scanDurationMs} ms · {result.isLive ? "Threat Intelligence en Vivo + Heurística" : "Heurística + YARA + Reputación"}
-      </div>
+            {result.evidence.ports && result.evidence.ports.length > 0 && (
+              <div className="rounded-lg bg-[#080808]/85 border border-white/8 p-4">
+                <div className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#8A8A8A] mb-3">
+                  Puertos detectados
+                </div>
+                <div className="space-y-1.5 font-mono text-[11px]">
+                  {result.evidence.ports.map((p) => (
+                    <div key={`${p.port}-${p.service}`} className="flex items-center justify-between pb-1.5 border-b border-white/6 last:border-b-0">
+                      <span className="text-white">{p.port} / {p.service} ({p.state})</span>
+                      <span className={`text-[10px] uppercase px-1.5 py-0.5 rounded border ${SEV_PILL[p.risk]}`}>
+                        {severityLabel(p.risk)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
+            {result.evidence.vtDetections && result.evidence.vtDetections.length > 0 && (
+              <div className="rounded-lg bg-[#080808]/85 border border-white/8 p-4">
+                <div className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#8A8A8A] mb-3">
+                  Detecciones por motor
+                </div>
+                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1 font-mono text-[11px]">
+                  {result.evidence.vtDetections.map((det) => (
+                    <div key={det.engine} className="flex items-center justify-between gap-2 pb-1.5 border-b border-white/6 last:border-b-0">
+                      <span className="text-[#CCCCCC]">{det.engine}</span>
+                      <span className="text-[#FF3333]">{det.result}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {result.evidence.redirectChain && result.evidence.redirectChain.length > 0 && (
+              <div className="rounded-lg bg-[#080808]/85 border border-white/8 p-4">
+                <div className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#8A8A8A] mb-3">
+                  Cadena de redirecciones
+                </div>
+                <div className="space-y-1.5 font-mono text-[11px]">
+                  {result.evidence.redirectChain.map((hop, idx) => (
+                    <div key={idx} className="pb-1.5 border-b border-white/6 last:border-b-0 break-all">
+                      <span className="text-[#8A8A8A]">[{hop.status}] </span>
+                      <span className="text-[#E0E0E0]">{hop.url}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {result.evidence.iocs && result.evidence.iocs.length > 0 && (
+              <div className="rounded-lg bg-[#080808]/85 border border-white/8 p-4">
+                <div className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#8A8A8A] mb-3">
+                  Indicadores extraídos (IOCs)
+                </div>
+                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1 font-mono text-[11px]">
+                  {result.evidence.iocs.map((ioc, idx) => (
+                    <div key={idx} className="pb-1.5 border-b border-white/6 last:border-b-0 break-all">
+                      <span className="text-[#8A8A8A] uppercase">[{ioc.type}] </span>
+                      <span className="text-[#E0E0E0]">{ioc.value}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

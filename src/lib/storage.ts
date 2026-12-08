@@ -1,22 +1,16 @@
 import { ScanResult } from "./types";
-import { getSeedScans } from "./analyzer";
 
-const KEY = "threatscan_history_v2";
-const MAX = 10;
+// Clave v3 aislada por navegador: todo usuario nuevo arranca con historial vacío (cero escaneos precargados).
+const KEY = "secscanner_history_v3";
+const MAX = 25;
 
 export function loadHistory(): ScanResult[] {
   if (typeof window === "undefined") return [];
   try {
     const raw = localStorage.getItem(KEY);
-    if (!raw) {
-      // Primera visita: cargar seed data
-      const seed = getSeedScans();
-      saveHistory(seed);
-      return seed;
-    }
+    if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    // Array vacío = el usuario limpió explícitamente → respetar esa decisión
     return parsed as ScanResult[];
   } catch {
     return [];
@@ -27,19 +21,33 @@ export function saveHistory(items: ScanResult[]) {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(KEY, JSON.stringify(items.slice(0, MAX)));
-  } catch {}
+  } catch {
+    // Ignorar errores de cuota del navegador
+  }
 }
 
-export function addScan(result: ScanResult) {
+export function addScan(result: ScanResult): ScanResult[] {
   const hist = loadHistory();
-  const next = [result, ...hist.filter(h => h.id !== result.id)].slice(0, MAX);
+  const next = [
+    result,
+    ...hist.filter(
+      (h) =>
+        h.id !== result.id &&
+        !(h.normalizedInput === result.normalizedInput && h.type === result.type)
+    ),
+  ].slice(0, MAX);
+  saveHistory(next);
+  return next;
+}
+
+export function removeScan(id: string): ScanResult[] {
+  const hist = loadHistory();
+  const next = hist.filter((h) => h.id !== id);
   saveHistory(next);
   return next;
 }
 
 export function clearHistory() {
   if (typeof window === "undefined") return;
-  // Guardar array vacío en lugar de borrar la clave,
-  // así loadHistory sabe que el usuario limpió explícitamente
   saveHistory([]);
 }

@@ -151,7 +151,7 @@ export default function Home() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#0A0A0A] text-white relative">
+    <div className="min-h-screen flex flex-col bg-transparent text-white relative">
 
       {/* Boot Terminal Intro */}
       {!booted && <BootSequence onComplete={() => setBooted(true)} />}
@@ -159,9 +159,6 @@ export default function Home() {
       {/* CRT Scanline + Vignette Overlays */}
       <div className="crt-scanline" />
       <div className="vignette" />
-
-      {/* Retro Wireframe Background Grid */}
-      <div className="fixed inset-0 -z-10 bg-[linear-gradient(to_right,rgba(255,255,255,0.03)_1px,transparent_1px),linear-gradient(to_bottom,rgba(255,255,255,0.03)_1px,transparent_1px)] bg-[size:48px_48px]" />
 
       {/* ── HEADER ── */}
       <header className="sticky top-0 z-40 backdrop-blur-xl bg-[#0A0A0A]/85 border-b border-[#333333]/80">

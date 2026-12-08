@@ -110,7 +110,7 @@ export function HistoryPanel({
         <div className="flex items-center gap-2">
           <h3 className="text-xs font-bold tracking-widest text-white uppercase">HISTORIAL</h3>
           <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-[#1A1A1A] border border-[#333333] text-[#A3A3A3]">
-            {history.length}/10
+            {history.length}/25
           </span>
         </div>
         {history.length > 0 && (

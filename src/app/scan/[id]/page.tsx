@@ -36,7 +36,7 @@ export default function SharedScan() {
 
   if (notFound) {
     return (
-      <div className="min-h-screen bg-[#0A0A0A] flex items-center justify-center px-4">
+      <div className="min-h-screen bg-transparent flex items-center justify-center px-4">
         <div className="max-w-[420px] w-full text-center space-y-5">
           <div className="w-14 h-14 mx-auto rounded-2xl bg-[#121212] border border-[#333333] flex items-center justify-center text-[#666666]">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -62,7 +62,7 @@ export default function SharedScan() {
 
   if (!result) {
     return (
-      <div className="min-h-screen bg-[#0A0A0A] flex items-center justify-center">
+      <div className="min-h-screen bg-transparent flex items-center justify-center">
         <div className="flex items-center gap-3 text-[#A3A3A3] font-mono text-sm">
           <span className="w-4 h-4 border-2 border-[#333333] border-t-white rounded-full animate-spin" />
           Cargando reporte…
@@ -72,13 +72,10 @@ export default function SharedScan() {
   }
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] animate-fade-in text-white">
+    <div className="min-h-screen bg-transparent animate-fade-in text-white">
       {/* CRT Scanline + Vignette */}
       <div className="crt-scanline" />
       <div className="vignette" />
-
-      {/* Grid Wireframe */}
-      <div className="fixed inset-0 -z-10 bg-[linear-gradient(to_right,rgba(255,255,255,0.03)_1px,transparent_1px),linear-gradient(to_bottom,rgba(255,255,255,0.03)_1px,transparent_1px)] bg-[size:48px_48px]" />
 
       <header className="sticky top-0 z-40 backdrop-blur-xl bg-[#0A0A0A]/85 border-b border-[#333333]/80">
         <div className="max-w-[1200px] mx-auto px-4 md:px-6 h-16 flex items-center justify-between">

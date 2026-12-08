@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { HalftoneBackground } from "@/components/HalftoneBackground";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -26,13 +27,16 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="es" className="h-full antialiased dark">
       <body
-        className="min-h-full flex flex-col bg-[#0A0A0A] text-zinc-100 selection:bg-white/20 selection:text-white"
+        className="min-h-full flex flex-col bg-[#0A0A0A] text-zinc-100 selection:bg-white/20 selection:text-white relative"
         style={{
           fontFamily:
             "ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial",
         }}
       >
-        {children}
+        <HalftoneBackground />
+        <div className="relative z-10 flex-1 flex flex-col">
+          {children}
+        </div>
       </body>
     </html>
   );

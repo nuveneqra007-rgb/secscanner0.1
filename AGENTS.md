@@ -6,24 +6,25 @@ Herramienta web de análisis de amenazas: detecta anomalías en URLs, IPs, hashe
 Next.js 16 (App Router) · React 19 · TypeScript 5 · Tailwind 4. Hosting: Vercel.
 
 ## Estructura
-- `src/app/page.tsx`: orquesta input → escaneo → reporte + historial
-- `src/lib/analyzer.ts`: motor de análisis (URL, IP, hash/APK). Archivo grande, leer solo la función necesaria
+- `src/app/page.tsx`: orquesta input → escaneo real (`/api/scan`) → reporte Bento Forense v3 + historial aislado
+- `src/app/api/scan/route.ts`: endpoint servidor de análisis (URL, IP, hash/APK)
+- `src/lib/services/`: 12 servicios reales (`dns`, `tls`, `headers`, `rdap`, `geolocation`, `shodan`, `virustotal`, `abuseipdb`, `abusech`, `phishing`, `file-static`, `heuristic`)
+- `src/lib/server/`: blindaje servidor (`ssrf-guard`, `rate-limiter`, `validator`, `safe-request`, `cache`)
 - `src/lib/types.ts`: contrato `ScanResult`, `Finding`, `TechnicalEvidence`. No romper sin avisar
-- `src/lib/utils.ts`: detectIndicatorType, entropy, grade, verdict
-- `src/lib/storage.ts`: historial en LocalStorage
-- `src/components/`: ScannerInput, ScanningProgress, ThreatReport, HistoryPanel, RiskGauge
+- `src/lib/utils.ts`: `detectIndicatorType`, `entropy`, `grade`, `verdict`
+- `src/lib/storage.ts`: historial aislado por usuario en LocalStorage
+- `src/components/`: `ScannerInput`, `ScanningProgress`, `ThreatReport`, `HistoryPanel`, `RiskGauge`, `HalftoneBackground`, `BootSequence`
 
 ## Comandos
 - `npm run dev` (puerto 3000) · `npm run build` · `npm run lint`
 - Antes de dar una tarea por terminada: `npm run lint` y `npm run build` deben pasar.
 
-## ESTADO REAL DEL PROYECTO (importante)
-Hoy el análisis es **heurístico y simulado**: WHOIS, DNS, SSL, reputación de IP, VirusTotal, puertos, etc. se generan con `seededRandom` a partir del input. Nada de eso es dato real.
+## ESTADO REAL DEL PROYECTO
+El motor ya consulta **fuentes reales en servidor** (`src/lib/services/` + `src/app/api/scan/route.ts`) con blindaje anti-SSRF/anti-rebinding, rate limiting (Upstash) y validación Zod.
 
 Reglas derivadas:
-1. Nunca presentar datos simulados como reales. Todo dato simulado debe estar marcado como tal en la UI y en el JSON exportado.
-2. El objetivo es reemplazar cada módulo simulado por una fuente real, de a uno, manteniendo el contrato `ScanResult`.
-3. Mientras un módulo siga simulado, no inventar nombres de fuentes ni cifras que parezcan reales.
+1. Nunca presentar datos no verificados o fallbacks heurísticos como datos reales de terceros. Marcar claramente `dataSource` / estado por módulo cuando falte API key o un proveedor externo falle.
+2. Mantener el contrato `ScanResult` y el aislamiento estricto de claves API en servidor.
 
 ## Reglas de seguridad (es una herramienta de seguridad pública)
 - Las API keys solo en el servidor (route handlers / variables de entorno). Nunca en el cliente ni en el repo.

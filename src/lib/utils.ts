@@ -86,22 +86,6 @@ export function hashString(str: string): number {
   return h >>> 0;
 }
 
-export function seededRandom(seed: number) {
-  return function () {
-    seed = Math.imul(seed, 1664525) + 1013904223;
-    return (seed >>> 0) / 4294967296;
-  };
-}
-
-export function generateFakeHash(input: string, len: number) {
-  const chars = "abcdef0123456789";
-  const seed = hashString(input);
-  const rnd = seededRandom(seed);
-  let out = "";
-  for (let i = 0; i < len; i++) out += chars[Math.floor(rnd() * chars.length)];
-  return out;
-}
-
 export function entropy(str: string): number {
   const freq: Record<string, number> = {};
   for (const c of str) freq[c] = (freq[c] || 0) + 1;

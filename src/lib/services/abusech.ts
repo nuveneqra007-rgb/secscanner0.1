@@ -87,6 +87,7 @@ async function queryThreatFox(indicator: string, authKey: string): Promise<Abuse
       body: JSON.stringify({
         query: "search_ioc",
         search_term: indicator.trim(),
+        exact_match: true,
       }),
       signal: controller.signal,
     });
@@ -98,8 +99,14 @@ async function queryThreatFox(indicator: string, authKey: string): Promise<Abuse
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const data: any = await resp.json();
 
+    const normalizeIoc = (val: string) => val.trim().toLowerCase().replace(/\/+$/, "");
+    const targetNorm = normalizeIoc(indicator);
+
     if (data.query_status === "ok" && Array.isArray(data.data) && data.data.length > 0) {
-      const ioc = data.data[0];
+      // Evitar falsos positivos por coincidencia parcial en plataformas compartidas (ej. github.com vs github.com/attacker/payload)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const ioc = data.data.find((entry: any) => typeof entry?.ioc === "string" && normalizeIoc(entry.ioc) === targetNorm);
+      if (!ioc) return null;
       const threatType = ioc.threat_type_desc || ioc.threat_type || "Amenaza activa";
       const malware = ioc.malware_printable || ioc.malware || "Malware no especificado";
       const confidence = Number(ioc.confidence_level) || 100;

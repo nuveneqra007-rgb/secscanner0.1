@@ -159,16 +159,17 @@ export async function checkPhishingBlacklists(url: string): Promise<PhishingServ
         evidence: pt.phishUrl ? `Ficha técnica: ${pt.phishUrl}` : undefined,
       });
       riskScore += 55;
-    } else if (pt.inDatabase) {
+    } else if (pt.inDatabase && !pt.verified) {
       blacklists.push({ name: "PhishTank", listed: true });
       findings.push({
         id: "phishtank-historical",
         severity: "medium",
-        title: "URL registrada previamente en PhishTank",
-        description: "El enlace figura en la base de datos de PhishTank pero se encuentra inactivo o pendiente de validación.",
+        title: "URL en revisión en PhishTank",
+        description: "El enlace fue reportado recientemente en PhishTank y aún está pendiente de validación comunitaria.",
       });
       riskScore += 15;
     } else {
+      // No figura en base de datos o fue verificado oficialmente como falso positivo (verified: true, valid: false)
       blacklists.push({ name: "PhishTank", listed: false });
     }
   }

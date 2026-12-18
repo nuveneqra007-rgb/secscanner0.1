@@ -1,6 +1,7 @@
 "use client";
 import { useRef, useState } from "react";
 import { detectIndicatorType } from "@/lib/utils";
+import { analyzeFileLocally, ClientStaticPayload } from "@/lib/client/file-analyzer";
 
 type Tab = "archivo" | "url" | "ip" | "hash";
 
@@ -46,50 +47,69 @@ export function ScannerInput({
   loading,
   compact = false,
 }: {
-  onAnalyze: (input: string, fileName?: string, fileBase64?: string) => void;
+  onAnalyze: (input: string, fileName?: string, clientStatic?: ClientStaticPayload) => void;
   loading: boolean;
   compact?: boolean;
 }) {
   const [tab, setTab] = useState<Tab>("archivo");
   const [value, setValue] = useState("");
   const [fileName, setFileName] = useState<string | undefined>();
-  const [fileBase64, setFileBase64] = useState<string | undefined>();
+  const [fileSizeLabel, setFileSizeLabel] = useState<string | undefined>();
+  const [clientStatic, setClientStatic] = useState<ClientStaticPayload | undefined>();
+  const [fileError, setFileError] = useState<string | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const detectedType = value.trim() ? detectIndicatorType(value.trim()) : null;
   const isFileTab = tab === "archivo";
-  const isValid = isFileTab ? (!!fileName && !!fileBase64 && !fileLoading) : VALIDATORS[tab](value.trim());
+  const isValid = isFileTab ? (!!fileName && !!clientStatic && !fileLoading && !fileError) : VALIDATORS[tab](value.trim());
+
+  const clearSelectedFile = () => {
+    setFileName(undefined);
+    setFileSizeLabel(undefined);
+    setClientStatic(undefined);
+    setFileError(null);
+    setFileLoading(false);
+    setValue("");
+    if (fileRef.current) fileRef.current.value = "";
+  };
 
   const handleAnalyze = () => {
     if (!isValid) return;
-    onAnalyze(isFileTab ? (fileName ?? "") : value.trim(), fileName, fileBase64);
+    onAnalyze(
+      isFileTab ? (fileName ?? "") : value.trim(),
+      isFileTab ? fileName : undefined,
+      isFileTab ? clientStatic : undefined
+    );
   };
 
-  const handleFile = (f: File) => {
+  const handleFile = async (f: File) => {
     setFileName(f.name);
+    setFileSizeLabel(
+      f.size >= 1024 * 1024
+        ? `${(f.size / (1024 * 1024)).toFixed(2)} MB`
+        : `${(f.size / 1024).toFixed(1)} KB`
+    );
     setValue(f.name);
+    setClientStatic(undefined);
+    setFileError(null);
     setFileLoading(true);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result as string;
-      const b64 = result.split(",")[1];
-      setFileBase64(b64);
+    try {
+      const analyzed = await analyzeFileLocally(f);
+      setClientStatic(analyzed);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "No se pudo procesar el archivo localmente.";
+      setFileError(msg);
+      setClientStatic(undefined);
+    } finally {
       setFileLoading(false);
-    };
-    reader.onerror = () => {
-      setFileLoading(false);
-    };
-    reader.readAsDataURL(f);
+    }
   };
 
   const handleTabChange = (t: Tab) => {
     setTab(t);
-    setValue("");
-    setFileName(undefined);
-    setFileBase64(undefined);
-    setFileLoading(false);
+    clearSelectedFile();
   };
 
   return (
@@ -177,28 +197,35 @@ export function ScannerInput({
             {fileName ? (
               <div className="flex flex-col items-center gap-3">
                 <div className="px-4 py-2 rounded-xl bg-[#1A1A1A] border border-[#444444] flex items-center gap-3">
-                  <span className="text-sm font-mono text-white max-w-[280px] sm:max-w-[420px] truncate">
+                  <span className="text-sm font-mono text-white max-w-[240px] sm:max-w-[380px] truncate">
                     {fileName}
                   </span>
+                  {fileSizeLabel && (
+                    <span className="text-[11px] font-mono text-[#888888] shrink-0">
+                      {fileSizeLabel}
+                    </span>
+                  )}
                   <button
-                    onClick={() => {
-                      setFileName(undefined);
-                      setValue("");
-                    }}
+                    onClick={clearSelectedFile}
                     className="text-xs text-[#888888] hover:text-[#FF3333] font-mono transition"
                   >
                     ✕ Quitar
                   </button>
                 </div>
+                {fileError && (
+                  <p className="text-xs font-mono text-[#FF3333] max-w-md">
+                    {fileError}
+                  </p>
+                )}
                 <button
                   onClick={handleAnalyze}
                   disabled={loading || fileLoading || !isValid}
-                  className="mt-3 px-8 h-12 rounded-xl bg-white text-black font-bold text-sm tracking-wider uppercase hover:bg-[#E0E0E0] disabled:opacity-40 disabled:cursor-not-allowed transition neon-hover shadow-lg flex items-center gap-2 border border-transparent"
+                  className="mt-2 px-8 h-12 rounded-xl bg-white text-black font-bold text-sm tracking-wider uppercase hover:bg-[#E0E0E0] disabled:opacity-40 disabled:cursor-not-allowed transition neon-hover shadow-lg flex items-center gap-2 border border-transparent"
                 >
                   {loading || fileLoading ? (
                     <>
                       <span className="w-4 h-4 border-2 border-black/30 border-t-black rounded-full animate-spin" />
-                      <span>{fileLoading ? "Cargando archivo..." : "Analizando..."}</span>
+                      <span>{fileLoading ? "Extrayendo firma SHA-256..." : "Analizando..."}</span>
                     </>
                   ) : (
                     "Confirmar y Analizar Archivo"

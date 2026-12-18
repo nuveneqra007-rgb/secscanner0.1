@@ -16,18 +16,30 @@ import { queryVirusTotal } from "@/lib/services/virustotal";
 import { checkPhishingBlacklists } from "@/lib/services/phishing";
 import { checkAbuseCh } from "@/lib/services/abusech";
 import { runHeuristics } from "@/lib/services/heuristic";
-import { analyzeBuffer } from "@/lib/services/file-static";
+import { analyzeBuffer, evaluateStaticMetadata } from "@/lib/services/file-static";
 import { gradeFromScore, verdictFromScore, detectIndicatorType } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30; // Permite hasta 30 segundos para resolver consultas en paralelo en Vercel Serverless
+
+const ClientStaticSchema = z.object({
+  fileName: z.string().trim().min(1).max(255),
+  sizeBytes: z.number().int().min(1).max(100 * 1024 * 1024),
+  sha256: z.string().regex(/^[a-fA-F0-9]{64}$/),
+  sha1: z.string().regex(/^[a-fA-F0-9]{40}$/).optional(),
+  entropy: z.number().min(0).max(8),
+  magicHex: z.string().regex(/^[a-fA-F0-9]{0,16}$/),
+  permissions: z.array(z.string().max(120)).max(60).optional(),
+  manifestParsed: z.boolean().optional(),
+});
 
 const BodySchema = z
   .object({
     indicator: z.string().trim().min(1).max(2048),
     type: z.enum(["url", "ip", "domain", "hash", "file", "apk"]).optional(),
     fileName: z.string().trim().min(1).max(255).optional(),
-    fileBase64: z.string().max(20_000_000).optional(),
+    fileBase64: z.string().max(4_500_000).optional(),
+    clientStatic: ClientStaticSchema.optional(),
   });
 
 type ScanRequestBody = z.infer<typeof BodySchema>;
@@ -204,10 +216,11 @@ export async function POST(request: Request) {
     }
 
     const sanitizedIndicator = validation.sanitized;
-    const fileName = body.fileName?.trim().slice(0, 255);
+    const fileName = (body.clientStatic?.fileName || body.fileName)?.trim().slice(0, 255);
+    const hasFilePayload = Boolean(body.clientStatic || body.fileBase64);
 
-    // 4. Protección contra SSRF (Pre-DNS)
-    if (isSsrfTarget(sanitizedIndicator)) {
+    // 4. Protección contra SSRF (Pre-DNS) — solo para indicadores de red, no nombres de archivo
+    if (!hasFilePayload && isSsrfTarget(sanitizedIndicator)) {
       console.warn(JSON.stringify({
         level: "warn",
         event: "ssrf_blocked_pre_dns",
@@ -227,7 +240,7 @@ export async function POST(request: Request) {
     const cacheKey = generateCacheKey(sanitizedIndicator, body.type, fileName);
     const cachedResult = scanResultCache.get(cacheKey);
 
-    if (cachedResult && !body.fileBase64) {
+    if (cachedResult && !hasFilePayload) {
       return NextResponse.json(cachedResult, {
         status: 200,
         headers: {
@@ -279,21 +292,45 @@ export async function POST(request: Request) {
     };
 
     // =========================================================================
-    // RAMA A: ARCHIVO / APK SUBIDO (ANÁLISIS ESTÁTICO BINARIO REAL)
+    // RAMA A: ARCHIVO / APK SUBIDO (ZERO-UPLOAD CLIENT STATIC O BUFFER DIRECTO)
     // =========================================================================
-    if ((indicatorType === "file" || indicatorType === "apk") && body.fileBase64) {
-      const buffer = Buffer.from(body.fileBase64, "base64");
-
-      // Límite de seguridad: máximo 10 MB para prevenir DoS / agotamiento de memoria
-      if (buffer.length > 10 * 1024 * 1024) {
+    if (indicatorType === "file" || indicatorType === "apk") {
+      if (!body.clientStatic && !body.fileBase64) {
         return NextResponse.json(
-          { error: "El archivo supera el tamaño máximo permitido de 10 MB." },
+          { error: "No se recibieron datos del archivo para analizar. Selecciona un archivo válido e intenta de nuevo." },
           { status: 400, headers: rateHeaders }
         );
       }
 
-      // Análisis estático del buffer (Hashes criptográficos, Entropía Shannon, Magic Bytes, Permisos Android)
-      const staticResult = analyzeBuffer(buffer, fileName || sanitizedIndicator);
+      let staticResult;
+      if (body.clientStatic) {
+        staticResult = evaluateStaticMetadata({
+          fileName: body.clientStatic.fileName,
+          sizeBytes: body.clientStatic.sizeBytes,
+          sha256: body.clientStatic.sha256.toLowerCase(),
+          sha1: body.clientStatic.sha1?.toLowerCase(),
+          entropy: body.clientStatic.entropy,
+          magicHex: body.clientStatic.magicHex.toLowerCase(),
+          permissions: body.clientStatic.permissions,
+          manifestParsed: body.clientStatic.manifestParsed,
+        });
+      } else {
+        const buffer = Buffer.from(body.fileBase64!, "base64");
+        if (buffer.length === 0) {
+          return NextResponse.json(
+            { error: "El archivo está vacío (0 bytes)." },
+            { status: 400, headers: rateHeaders }
+          );
+        }
+        if (buffer.length > 3 * 1024 * 1024) {
+          return NextResponse.json(
+            { error: "El archivo supera el límite de subida directa (3 MB). Usa la interfaz web para análisis Zero-Upload de hasta 100 MB." },
+            { status: 413, headers: rateHeaders }
+          );
+        }
+        staticResult = analyzeBuffer(buffer, fileName || sanitizedIndicator);
+      }
+
       sources.static = "live";
       scanResult.evidence.fileInfo = staticResult.fileInfo;
       scanResult.evidence.permissions = staticResult.permissions;
@@ -327,7 +364,7 @@ export async function POST(request: Request) {
         }
       }
 
-      scanResult.confidence = "Alta (Análisis estático de buffer criptográfico y VirusTotal v3)";
+      scanResult.confidence = "Alta (Análisis estático binario + VirusTotal v3 y MalwareBazaar)";
     }
 
     // =========================================================================
@@ -638,7 +675,7 @@ export async function POST(request: Request) {
 
     // Prevenir veredicto fail-open: si todas las fuentes externas fallan en indicadores de red
     const liveSources = Object.entries(sources).filter(([k, v]) => k !== "heuristics" && v === "live").length;
-    if (liveSources === 0 && !body.fileBase64 && indicatorType !== "hash") {
+    if (liveSources === 0 && !hasFilePayload && indicatorType !== "hash") {
       return NextResponse.json(
         { error: "Fuentes de análisis no disponibles en este momento. Reintenta en unos minutos." },
         { status: 503, headers: { ...rateHeaders, "Retry-After": "30" } }
@@ -662,8 +699,8 @@ export async function POST(request: Request) {
       (a, b) => (severityWeights[a.severity] ?? 5) - (severityWeights[b.severity] ?? 5)
     );
 
-    // 8. Guardar en caché con TTL de 30 minutos (solo si no es un archivo único en base64)
-    if (!body.fileBase64) {
+    // 8. Guardar en caché con TTL de 30 minutos (solo si no es un archivo único)
+    if (!hasFilePayload) {
       scanResultCache.set(cacheKey, scanResult);
     }
 

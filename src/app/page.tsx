@@ -9,6 +9,7 @@ import { HistoryPanel } from "@/components/HistoryPanel";
 import { ScanResult } from "@/lib/types";
 import { addScan, clearHistory, loadHistory } from "@/lib/storage";
 import { detectIndicatorType } from "@/lib/utils";
+import type { ClientStaticPayload } from "@/lib/client/file-analyzer";
 
 // Carga del BootSequence solo en el cliente para evitar mismatch de hidratación con sessionStorage
 const BootSequence = dynamic(
@@ -70,7 +71,7 @@ export default function Home() {
   const [history, setHistory] = useState<ScanResult[]>([]);
   const [selected, setSelected] = useState<ScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
-  const [pendingInput, setPendingInput] = useState<{ input: string; fileName?: string; fileBase64?: string } | null>(null);
+  const [pendingInput, setPendingInput] = useState<{ input: string; fileName?: string; clientStatic?: ClientStaticPayload } | null>(null);
   const [showInput, setShowInput] = useState(true);
   const [scanError, setScanError] = useState<string | null>(null);
   const [booted, setBooted] = useState(false);
@@ -88,9 +89,10 @@ export default function Home() {
     return () => clearTimeout(timer);
   }, []);
 
-  const startScan = (input: string, fileName?: string, fileBase64?: string) => {
+  const startScan = (input: string, fileName?: string, clientStatic?: ClientStaticPayload) => {
     if (!input.trim()) return;
-    setPendingInput({ input, fileName, fileBase64 });
+    setScanError(null);
+    setPendingInput({ input, fileName, clientStatic });
     setScanning(true);
     setShowInput(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -105,7 +107,7 @@ export default function Home() {
         body: JSON.stringify({
           indicator: pendingInput.input,
           fileName: pendingInput.fileName,
-          fileBase64: pendingInput.fileBase64,
+          clientStatic: pendingInput.clientStatic,
         }),
       });
 

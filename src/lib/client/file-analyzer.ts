@@ -79,39 +79,45 @@ function extractPermissionsFromBytes(data: Uint8Array, out: Set<string>): void {
 async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array | null> {
   if (typeof DecompressionStream === "undefined") return null;
   try {
-    const stream = new DecompressionStream("deflate-raw");
-    const writer = stream.writable.getWriter();
     const copy = new Uint8Array(compressed.byteLength);
     copy.set(compressed);
-    await writer.write(copy);
-    await writer.close();
 
-    const chunks: Uint8Array[] = [];
-    const reader = stream.readable.getReader();
-    let totalLen = 0;
-    const MAX_UNCOMPRESSED = 4 * 1024 * 1024; // 4 MB tope anti zip-bomb
+    const decompressedStream = new Blob([copy])
+      .stream()
+      .pipeThrough(new DecompressionStream("deflate-raw"));
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        totalLen += value.byteLength;
-        if (totalLen > MAX_UNCOMPRESSED) {
-          await reader.cancel();
-          break;
+    const readWithCap = async (): Promise<Uint8Array> => {
+      const reader = decompressedStream.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalLen = 0;
+      const MAX_UNCOMPRESSED = 4 * 1024 * 1024; // 4 MB tope anti zip-bomb
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) {
+          const remaining = MAX_UNCOMPRESSED - totalLen;
+          if (remaining <= 0) {
+            await reader.cancel();
+            break;
+          }
+          const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+          chunks.push(slice);
+          totalLen += slice.byteLength;
         }
-        chunks.push(value);
       }
-    }
 
-    const merged = new Uint8Array(totalLen);
-    let offset = 0;
-    for (const c of chunks) {
-      const len = Math.min(c.byteLength, merged.byteLength - offset);
-      merged.set(c.subarray(0, len), offset);
-      offset += len;
-    }
-    return merged;
+      const merged = new Uint8Array(totalLen);
+      let offset = 0;
+      for (const c of chunks) {
+        merged.set(c, offset);
+        offset += c.byteLength;
+      }
+      return merged;
+    };
+
+    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500));
+    return await Promise.race([readWithCap(), timeout]);
   } catch {
     return null;
   }
